@@ -193,7 +193,32 @@ func demon(parent,kind):
 		for j in 16:
 			var v=Vector3(cos(j*PI/8),sin(j*PI/8),0)
 			line(body,Vector3(0,.51,-.21)+v*.48,Vector3(0,.51,-.21)+v*.68,.043,"gold","spike")
+	if kind==2:
+		# Stalkers have a blank face and a veil of hanging tendons.
+		part(head,Vector3(0,.034,.123),Vector3(.267,.292,.126),"bone","orb")
+		for j in 11:
+			var x=(j-5)*.021
+			line(head,Vector3(x,.021,.19),Vector3(x*1.18,-.24-.11*sin(j*1.7),.21),.014,"blood","spike")
+		for s in [-1,1]:
+			for j in 7:
+				horn(body,Vector3(s*.17,.23-j*.069,-.06),Vector3(s*.75,.45,-.34),Vector3(-s*.12,-.9,.62),.06,"black")
+	if kind==3:
+		# The bell is fused to its shoulders. Two smaller faces look out laterally.
+		for s in [-1,1]:
+			part(body,Vector3(s*.328,.31,.081),Vector3.ONE*.76,"bone","skull",Vector3(.15,s*.85,-s*.37))
+			part(body,Vector3(s*.274,.12,0),Vector3(.4,.47,.369),"rusty_metal_02","orb")
+		part(body,Vector3(0,.382,-.206),Vector3(.77,.6,.51),"gold","limb")
+		ring(body,Vector3(0,.374,-.16),.55,.06,"iron",12)
+	if kind==1:
+		for j in 9:
+			var a=Vector3(cos(j*.698),0,sin(j*.698))
+			horn(body,a*.137-Vector3.UP*.26,a*.35-Vector3.UP*.66,-a*.11-Vector3.UP*.11,.136,"hide")
 	if kind==5:
+		for s in [-1,1]:
+			for j in 3:
+				var side=Vector3(s*(.32+j*.151),.36-j*.2,-.022)
+				part(body,side,Vector3.ONE*.84,"bone","skull",Vector3(-.24,s*.4,s*.48))
+				horn(body,side,Vector3(s*.63,-.26,-.2),Vector3(-s*.27,-.39,.77),.141,"blood")
 		ring(body,Vector3(0,.51,-.32),.83,.014,"fire")
 		for j in 10:
 			part(body,Vector3(sin(j*2.4)*.31,cos(j*2.4)*.33,.1),Vector3(.086,.055,.154),"fire","orb")

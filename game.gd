@@ -100,13 +100,30 @@ var pathgrid
 var seen={}
 var particles
 var splats=[]
+var warnings=[]
+var blackout=0.
+var phantom
+var hazard_timer=0.
+var witness_boss=false
+var quiet_timer=0.
+var muzzle_smoke
+var fire_lock=false
 
 func _ready():
 	test=OS.has_feature("editor") and "--tour" in OS.get_cmdline_user_args()
+	get_tree().auto_accept_quit=false
 	cfg.load(SAVE)
 	opts=cfg.get_value("settings","values",opts)
 	unlocked=cfg.get_value("settings","nightmare",false)
 	state=cfg.get_value("campaign","checkpoint",{})
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(1,"Nave")
+	var verb=AudioEffectReverb.new()
+	verb.room_size=.82
+	verb.damping=.52
+	verb.wet=.19
+	AudioServer.add_bus_effect(1,verb)
+	AudioServer.add_bus_effect(0,AudioEffectHardLimiter.new())
 	add_child(cam)
 	cam.near=.025
 	cam.far=112
@@ -170,6 +187,15 @@ func _ready():
 func _exit_tree():
 	k.release()
 
+func shutdown():
+	if mode=="exit":return
+	mode="exit"
+	set_process(false)
+	set_process_input(false)
+	for player in find_children("*","AudioStreamPlayer",true,false)+find_children("*","AudioStreamPlayer3D",true,false):player.stop()
+	await get_tree().create_timer(.17).timeout
+	get_tree().quit()
+
 func apply_settings():
 	env.volumetric_fog_enabled=opts[4]>.5
 	env.ssao_enabled=opts[4]>.5
@@ -197,6 +223,7 @@ func play(s,db=0.,at=null,speed=1.):
 		a=AudioStreamPlayer3D.new()
 		world.add_child(a)
 		a.position=at
+		a.bus="Nave"
 		a.unit_size=5
 		a.max_distance=40
 	a.stream=soundbank[s]
@@ -211,6 +238,7 @@ func say(text,seconds=3.):
 
 func switch(m):
 	mode=m
+	fire_lock=Input.is_mouse_button_pressed(1)
 	Input.mouse_mode=Input.MOUSE_MODE_CAPTURED if m in ["game","cut"] else Input.MOUSE_MODE_VISIBLE
 	ui.hover=-1
 	if m=="title":
@@ -253,8 +281,13 @@ func load_stage(story=true):
 		remove_child(world)
 		world.queue_free()
 	world=k.node(self)
-	for a in [enemies,walls,spawns,items,shots,flickers,debris,splats]:a.clear()
+	for a in [enemies,walls,spawns,items,shots,flickers,debris,splats,warnings]:a.clear()
 	seen.clear()
+	blackout=0.
+	phantom=null
+	witness_boss=false
+	hazard_timer=4.2
+	quiet_timer=6.8
 	zone=ROUTE[stage]
 	depth=int((stage+1)/2)
 	bars=null
@@ -294,6 +327,34 @@ func load_stage(story=true):
 	update_cam(.016)
 
 func make_dust():
+	muzzle_smoke=GPUParticles3D.new()
+	world.add_child(muzzle_smoke)
+	muzzle_smoke.amount=12
+	muzzle_smoke.one_shot=true
+	muzzle_smoke.lifetime=.46
+	muzzle_smoke.explosiveness=.86
+	muzzle_smoke.emitting=false
+	var mist=ParticleProcessMaterial.new()
+	mist.direction=Vector3.UP
+	mist.spread=46
+	mist.initial_velocity_min=.19
+	mist.initial_velocity_max=.65
+	mist.gravity=Vector3(.06,.34,0)
+	var ramp=GradientTexture1D.new()
+	ramp.gradient=Gradient.new()
+	ramp.gradient.colors=PackedColorArray([Color(.33,.32,.31,.12),Color(.46,.44,.43,0)])
+	mist.color_ramp=ramp
+	muzzle_smoke.process_material=mist
+	var puff=SphereMesh.new()
+	puff.radius=.073
+	puff.height=.135
+	puff.rings=4
+	puff.radial_segments=7
+	var mistmat=StandardMaterial3D.new()
+	mistmat.vertex_color_use_as_albedo=true
+	mistmat.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+	puff.material=mistmat
+	muzzle_smoke.draw_pass_1=puff
 	particles=GPUParticles3D.new()
 	world.add_child(particles)
 	particles.amount=780
@@ -328,15 +389,18 @@ func equip(id):
 	if is_instance_valid(gun):gun.queue_free()
 	gun_id=id
 	gun=k.weapon(cam,id)
+	gun.scale=Vector3.ONE*.43
 	swap=.34
 	reload=0
 	play("click",-13,null,.65)
 
 func _notification(what):
+	if what==NOTIFICATION_WM_CLOSE_REQUEST:shutdown()
 	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and mode=="game" and not test:switch("pause")
 
 func _input(e):
 	if not is_instance_valid(ui):return
+	if e is InputEventMouseButton and not e.pressed and e.button_index==1:fire_lock=false
 	if mode=="cut":
 		if e is InputEventKey and e.pressed and e.keycode in [KEY_SPACE,KEY_ESCAPE,KEY_ENTER]:
 			voice.stop()
@@ -354,6 +418,7 @@ func _input(e):
 	elif e is InputEventMouseButton and e.pressed:
 		if e.button_index in [4,5] and depth>0:equip(posmod(gun_id+(1 if e.button_index==5 else -1),depth+1))
 		if e.button_index==1:fire()
+		if e.button_index==3:fire(true)
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_ESCAPE:switch("pause")
@@ -362,6 +427,7 @@ func _input(e):
 				switch("archive")
 			KEY_E:use()
 			KEY_R:start_reload()
+			KEY_G:fire(true)
 			KEY_V:cross()
 			KEY_L:torch.visible=not torch.visible
 			KEY_1,KEY_2,KEY_3,KEY_4:
@@ -457,6 +523,14 @@ func use():
 				corrupt=maxf(0,corrupt-12)
 				play("bell",-7)
 			if id not in pages:pages.append(id)
+			if item.type=="h" and zone==3:
+				var guard=summon(Vector3(60,0,17),3)
+				guard.size=1.87
+				guard.n.scale=Vector3.ONE*guard.size
+				guard.hp=610.
+				guard.elite=true
+				witness_boss=true
+				say("THE CONFESSOR    /    Witness guardian",5)
 			journal=pages.find(id)
 			switch("archive")
 			if zone==1:save_game()
@@ -532,7 +606,7 @@ func power(key):
 				if dotp>best and visible_to(pos,e.p) and pos.distance_to(e.p)<(9 if key==KEY_F else 26):
 					target=e
 					best=dotp
-			if not target or target.kind>=4:
+			if not target or target.kind>=4 or target.ally>0 or target.has("elite"):
 				say("Aim at a lesser demon.")
 				return
 			if key==KEY_F:
@@ -545,7 +619,7 @@ func power(key):
 			else:
 				target.ally=10.
 				corrupt=minf(corrupt+5,100)
-				k.light(target.n,Vector3.UP*1.7,"30ffb0",2.,3.)
+				target.aura=k.light(target.n,Vector3.UP*1.7,"30ffb0",2.,3.)
 	energy-=cost
 	pulse=.8
 	play("rift",-7,null,1.24 if id==0 else .81)
@@ -560,23 +634,34 @@ func start_reload():
 	reload=RELOAD[gun_id]
 	play("reload",-6,null,1.13/reload)
 
-func fire():
+func fire(alt=false):
 	if reload>0 or swap>.12 or shoot_cd>0 or boss_dead:return
 	if mags[gun_id]==0:
 		start_reload()
 		return
-	mags[gun_id]-=1
-	shoot_cd=RATE[gun_id]
+	var cost=[3,2,8,2][gun_id] if alt else 1
+	if mags[gun_id]<cost:
+		start_reload()
+		return
+	mags[gun_id]-=cost
+	shoot_cd=RATE[gun_id]*(2.8 if alt else 1.)
+	if alt:
+		play("rift",-10,null,1.7)
+		tremor=.19
 	kick=1
-	var muzzle=cam.global_transform*Vector3(.16*(1-focus),-.124,-.74)
+	var muzzle=cam.global_transform*Vector3(.115*(1-focus),-.093,-.55)
 	var tint=["fire","fire","soul","red"][gun_id]
 	flash.light_color=k.mats[tint].albedo_color
 	flash.light_energy=7.
 	play("gun"+str(gun_id),-4,null,randf_range(.95,1.055))
 	chip(cam.position+cam.global_basis*Vector3(.21,-.1,-.38),cam.global_basis*Vector3(2,1.15,.4),"gold",.024,.61)
 	burst(muzzle,tint,4,1.2)
-	for j in (10 if gun_id==1 else 1):
+	muzzle_smoke.position=muzzle
+	muzzle_smoke.restart()
+	muzzle_smoke.emitting=true
+	for j in (10 if gun_id==1 and not alt else 1):
 		var spread=(.092 if gun_id==1 else .008)*(1.-.57*focus)
+		if alt:spread=.001
 		var dir=(-cam.global_basis.z+cam.global_basis.x*randfn(0,spread*.58)+cam.global_basis.y*randfn(0,spread*.58)).normalized()
 		var a=cam.position
 		var b=ray(a,a+dir*80)
@@ -596,7 +681,19 @@ func fire():
 					who=e
 					head=h
 		var amt=DAMAGE[gun_id]*(1.3 if 1 in mods else 1.)
+		if alt:amt*=[2.8,12.,4.,1.36][gun_id]
 		if who:
+			if alt and gun_id==2:
+				for t in enemies.duplicate():
+					if t!=who and t.p.distance_to(who.p)<10 and visible_to(t.p,who.p):
+						var arc=k.node(world)
+						k.line(arc,b,t.p+Vector3.UP*t.size,.057,"soul")
+						k.flush()
+						debris.append([arc,Vector3.ZERO,.16,false])
+						damage(t,amt,false)
+			if alt and gun_id==3:
+				hp=minf(maxhp(),hp+18)
+				corrupt=minf(100,corrupt+4)
 			damage(who,amt*((3. if 0 in mods else 1.88) if head else 1.),head)
 			burst(b,"blood",5,3.)
 			if j==0:play("flesh",-7,b)
@@ -609,7 +706,7 @@ func fire():
 				if e!=who and e.p.distance_to(b)<5 and visible_to(b-dir*.07,e.p+Vector3.UP):damage(e,118,false)
 		if j==0 or gun_id==2:
 			var tracer=k.node(world)
-			k.line(tracer,muzzle,b,.009 if gun_id<2 else .041,tint)
+			k.line(tracer,muzzle,b,.058 if alt else (.009 if gun_id<2 else .041),tint)
 			k.flush()
 			debris.append([tracer,Vector3.ZERO,.047,false])
 	pitch=minf(1.36,pitch+[.022,.062,.009,.043][gun_id]*(1.-.55*focus))
@@ -684,6 +781,11 @@ func damage(e,amt,head):
 	if 3 in mods:hp=minf(maxhp(),hp+6)
 	energy=minf(100,energy+13)
 	ammo[gun_id]+=int(MAG[gun_id]*.45)
+	if e.has("elite"):
+		witness_boss=false
+		marrow+=10
+		corrupt=maxf(0,corrupt-35)
+		say("CONFESSOR SILENCED   /   +10 marrow   −35 corruption",5)
 	if e.kind==4:
 		boss_phase=1
 		tremor=.6
@@ -693,6 +795,8 @@ func damage(e,amt,head):
 		play("bell",-5)
 	if e.kind==5:
 		boss_dead=true
+		for w in warnings:w.n.queue_free()
+		warnings.clear()
 		combat=0
 		for other in enemies:other.n.queue_free()
 		enemies.clear()
@@ -743,6 +847,9 @@ func enemy_tick(e,dt):
 			goal=t.p
 			break
 	e.ally=maxf(0,e.ally-dt)
+	if e.ally<=0 and e.has("aura"):
+		e.aura.queue_free()
+		e.erase("aura")
 	if e.ally>0 and not victim:return
 	var delta=goal-e.p
 	var dist=delta.length()
@@ -805,6 +912,14 @@ func enemy_tick(e,dt):
 	for s in [-1,1]:
 		e.n.get_node("Leg"+str(s)).rotation.x=s*gait
 		body.get_node("Arm"+str(s)).rotation.x=-.26-s*gait-e.wind*3.7-(.79 if kind>=4 else 0.)
+	if kind==1:
+		e.n.position.y=.34+.16*sin(time*2.7)
+		body.rotation.x=-.14
+		for s in [-1,1]:e.n.get_node("Leg"+str(s)).rotation.x=.34
+	if kind==2:
+		body.rotation.z+=.25
+		body.get_node("Skull").rotation.z=-.54
+	if kind==3:body.rotation.x+=.26
 	if e.wind>0 and randf()<dt*24:chip(e.p+Vector3.UP*1.5*e.size,Vector3(randf(),1,randf()),"fire",.065,.25)
 
 func battle(dt):
@@ -848,6 +963,7 @@ func update_cam(dt):
 	if gun_id==0:aim.z-=.044
 	var bob=Vector3(.024*cos(stride),.017*sin(2*stride),.012*sin(stride))*step
 	gun.position=aim+bob+Vector3(-sway.x*.48,-sway.y*.39+.006*sin(3*time)-.15*bend-swap, .063*kick)
+	gun.position*=.43
 	gun.rotation=Vector3(kick*.165+.26*bend+sway.y,.115*(1-focus)+sway.x-.36*bend,-.065*(1-focus)+.95*bend-swap)
 	gun.visible=mode=="game"
 	flash.light_energy=move_toward(flash.light_energy,0,dt*91)
@@ -899,8 +1015,12 @@ func _process(delta):
 		music[i].volume_db=linear_to_db(maxf(.0001,move_toward(db_to_linear(music[i].volume_db),loud,delta*(1.4 if speaking else .48))))
 	if mode=="cut":
 		take+=delta
-		cam.position=pos+Vector3(.65*sin(take*.28),1.04+take*.061,-take*.27)
+		if boss_dead:
+			cam.position=Vector3(30,1.36+take*.16,32-take*.67)
+		else:
+			cam.position=pos+Vector3(.65*sin(take*.28),1.04+take*.061,-take*.27)
 		cam.rotation=Vector3(.092-.016*take,.065*sin(take*.34),.02*cos(take*.27))
+		if boss_dead:cam.rotation.x=.29
 		gun.visible=false
 		if take>=8.05:
 			cut.pop_front()
@@ -943,7 +1063,7 @@ func _process(delta):
 	velocity=velocity.move_toward(d*speed,dt*47)
 	var before=pos
 	pos=slide(pos,(dash_dir*30 if dash>0 else velocity)*dt,.34)
-	if fence and not seals and pos.z<fence.end.z+.52 and before.z>=fence.end.z+.52:
+	if fence and absf(pos.x-fence.get_center().x)<3.15 and not seals and pos.z<fence.end.z+.52 and before.z>=fence.end.z+.52:
 		pos=before
 		say("Break the red seal before crossing.",1.5)
 	step=move_toward(step,minf(1,velocity.length()*.2),dt*6)
@@ -953,10 +1073,11 @@ func _process(delta):
 	if hp<31 and int(age)!=int(age-dt):play("pulse",-10)
 	for l in flickers:l.light_energy=3.2 if sin(time*19+l.position.x)*cos(time*8)>.0 or sin(time*2)>.0 else .52
 	update_cam(dt)
-	if Input.is_mouse_button_pressed(1):fire()
+	if Input.is_mouse_button_pressed(1) and not fire_lock:fire()
 	var scaled=dt*(.26 if reflex>0 else 1.)
 	debris_tick(scaled)
-	if zone!=1:battle(scaled)
+	if zone!=1 and mode=="game":battle(scaled)
+	if mode=="game":omens(scaled)
 	guide()
 
 # Editor-only automated walkthrough. No save writes during QA.
@@ -1023,3 +1144,71 @@ func capture(file):
 	for i in 3:await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png("/workspace/scratch/"+file+".png")
+
+# Omen timing uses world time so Reflex opens a wider dodge window.
+func omens(dt):
+	quiet_timer-=dt
+	if quiet_timer<=0:
+		quiet_timer=randf_range(11,18)
+		if combat<=0 and zone!=1:
+			var source=pos+Vector3(randf_range(-6,6),1,3)
+			play("roar1",-23,source,.44)
+			play("step",-8,source,.76)
+	if zone==0 and not seen.has("blackout") and pos.z<65:
+		seen.blackout=true
+		blackout=2.6
+		play("bell",-4,null,.55)
+		phantom=k.demon(world,2)
+		phantom.position=Vector3(30,0,53)
+		phantom.scale=Vector3(.84,1.53,.84)
+		for lamp in world.get_child(0).get_children():
+			if lamp is OmniLight3D:lamp.visible=false
+	if blackout>0:
+		blackout-=dt
+		torch.light_energy=1. if sin(blackout*23)>.05 else .057
+		if blackout<.85 and phantom:
+			phantom.queue_free()
+			phantom=null
+			play("rift",-6,null,.58)
+		if blackout<=0:
+			torch.light_energy=2.7
+			for lamp in world.get_child(0).get_children():
+				if lamp is OmniLight3D:lamp.visible=true
+	if zone==1 and not seen.has("confession") and pos.distance_to(Vector3(30,0,17))<3.:
+		seen.confession=true
+		say(["","ROWAN    /    How long have you been keeping my bed warm?","ROWAN    /    I remember the rain. I remember both of us.","ROWAN    /    No more borrowed breath."][depth],4.)
+		play("pulse",-3)
+	if zone==3 and not seen.has("stalk") and pos.z<62:
+		seen.stalk=true
+		say("VALE    /    Keep the pale ones in sight. They move when you turn away.",6.)
+	if zone==4 or (zone==2 and seals):
+		hazard_timer-=dt
+		if hazard_timer<0:
+			hazard_timer=3.4 if boss_phase==1 else 5.7
+			play("bell",-7,null,1.32)
+			for offset in ([Vector3.ZERO,Vector3.LEFT*5,Vector3.RIGHT*5] if boss_phase==1 else [Vector3.ZERO]):
+				var a=pos+offset+Vector3.UP*.062
+				var n=k.node(world,a)
+				k.ring(n,Vector3.ZERO,2.85,.057,"red",40,true)
+				k.ring(n,Vector3.ZERO,2.71,.033,"fire",3,true)
+				k.ring(n,Vector3.ZERO,2.71,.033,"red",5,true)
+				k.light(n,Vector3.UP*.7,"ff3614",2.,4.)
+				k.flush()
+				warnings.append({"n":n,"left":1.63})
+			if not seen.has("warning"):
+				seen.warning=true
+				say("SPACE    Riftstep out of burning circles",2.)
+	for w in warnings.duplicate():
+		w.left-=dt
+		w.n.rotation.y+=dt*(3.-w.left)
+		if w.left<0:
+			var a=w.n.position
+			if a.distance_to(pos)<2.9:wound(32)
+			burst(a,"fire",28,6.)
+			play("gun3",-7,a,.71)
+			for j in 15:
+				var p=Vector3(randf_range(-1.84,1.84),0,randf_range(-1.84,1.84))
+				k.line(w.n,p,p+Vector3.UP*randf_range(1,5),.29,"fire","spike")
+			k.flush()
+			debris.append([w.n,Vector3.ZERO,.18,false])
+			warnings.erase(w)

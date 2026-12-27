@@ -105,7 +105,7 @@ func handle(e):
 				"choice":return
 				_:g.switch("game")
 		"continue":g.restore()
-		"exit":get_tree().quit()
+		"exit":g.shutdown()
 		"help","options":
 			g.previous=g.mode
 			g.switch(chosen)
@@ -192,7 +192,7 @@ func menu():
 		"help":
 			panel("Field manual","OPERATIONS")
 			var commands=["WASD  /  SHIFT","LMB  /  RMB","R  /  1–4","E  /  L","V","TAB","SPACE","Q  /  F","C  /  X"]
-			var details=["Move  /  Sprint","Fire  /  Focus aim","Reload  /  Switch weapon. Vigil always has a spare clip.","Interact  /  Toggle flashlight","Cross the Veil. Find hidden records. Leave to limit corruption.","Open records. Read the three violet witnesses for another ending.","Riftstep in your movement direction. Briefly invulnerable.","Slow time  /  Drain a weakened demon for health at close range.","Possess a lesser demon  /  Detonate nearby enemies."]
+			var details=["Move  /  Sprint","Fire  /  Focus aim. G or middle mouse fires a special round.","Reload  /  Switch. Vigil always has a spare clip.","Interact  /  Toggle flashlight","Cross the Veil. Find hidden records. Leave to limit corruption.","Open records. Read the three violet witnesses for another ending.","Riftstep in your movement direction. Briefly invulnerable.","Slow time  /  Drain a weakened demon for health at close range.","Possess a lesser demon  /  Detonate nearby enemies."]
 			for i in commands.size():
 				text(179,353+i*58,commands[i],MONO,23,ICE if i<6 else GOLD)
 				text(545,353+i*58,details[i],MONO,22)
@@ -288,6 +288,7 @@ func hud():
 	box(81,999,301*g.hp/g.maxhp(),6,RED)
 	text(60,893,"ESSENCE    %03d"%g.energy,MONO,18,ICE)
 	box(61,901,342*g.energy*.01,3,ICE)
+	text(1851,873,"G    /    "+["HAMMER","SLUG","CHAIN","SIPHON"][g.gun_id],MONO,18,GOLD,2)
 	text(1851,912,Book.GUNS[g.gun_id],MONO,21,GREY,2)
 	text(1735,992,"%02d"%g.mags[g.gun_id],HEAD,83,WHITE,2)
 	text(1852,990,"/  %03d"%g.ammo[g.gun_id],MONO,29,GREY,2)
@@ -299,6 +300,11 @@ func hud():
 		box(881,592,158*(1.-g.reload/g.RELOAD[g.gun_id]),4,WHITE)
 	if g.veil or g.corrupt>0:
 		text(1856,82,("VEIL    /    " if g.veil else "")+"CORRUPTION   %02d%%"%ceili(g.corrupt),MONO,20,RED if g.corrupt>=70 else ICE,2)
+	if g.witness_boss:
+		for e in g.enemies:
+			if e.has("elite"):
+				text(960,140,"THE CONFESSOR",SERIF,27,WHITE,1)
+				box(731,155,458*e.hp/610.,5,RED)
 	if g.reflex>0:text(960,748,"REFLEX    %.1f"%g.reflex,MONO,22,ICE,1)
 	if g.age<19:
 		var tip=Book.TIPS[g.depth]
